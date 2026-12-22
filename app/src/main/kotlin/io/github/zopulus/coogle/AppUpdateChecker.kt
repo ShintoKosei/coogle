@@ -18,8 +18,8 @@ internal sealed interface UpdateCheckResult {
 }
 
 internal object AppUpdateChecker {
-    const val GITHUB_REPO_URL = "https://github.com/zopulus/coogle"
-    private const val LATEST_RELEASE_API = "https://api.github.com/repos/zopulus/coogle/releases/latest"
+    const val GITHUB_REPO_URL = "https://github.com/ShintoKosei/coogle"
+    private const val LATEST_RELEASE_API = "https://api.github.com/repos/ShintoKosei/coogle/releases/latest"
     private val SEMVER_REGEX = Regex("""(\d+)(?:\.(\d+))?(?:\.(\d+))?""")
 
     fun checkLatestRelease(): UpdateCheckResult {

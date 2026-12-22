@@ -1,0 +1,224 @@
+name: Build and Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # build_contextual_overlay.py hard-codes platforms/android-37.0, build-tools/36.0.0 and ~/.android/debug.keystore.
+      - name: Prepare Android SDK 37.0, Build-Tools 36.0.0 and debug keystore
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          SDKMANAGER=""
+          for candidate in \
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager \
+            "$ANDROID_HOME/tools/bin/sdkmanager"; do
+            if [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found under $ANDROID_HOME" >&2
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          if [ ! -d "$ANDROID_HOME/build-tools/36.0.0" ]; then
+            yes | "$SDKMANAGER" "build-tools;36.0.0"
+          fi
+          if [ ! -f "$ANDROID_HOME/platforms/android-37.0/android.jar" ]; then
+            yes | "$SDKMANAGER" "platforms;android-37.0" || true
+          fi
+          if [ ! -f "$ANDROID_HOME/platforms/android-37.0/android.jar" ]; then
+            if [ ! -f "$ANDROID_HOME/platforms/android-37/android.jar" ]; then
+              yes | "$SDKMANAGER" "platforms;android-37" || true
+            fi
+            if [ -f "$ANDROID_HOME/platforms/android-37/android.jar" ]; then
+              ln -sfn "$ANDROID_HOME/platforms/android-37" "$ANDROID_HOME/platforms/android-37.0"
+            fi
+          fi
+          if [ ! -f "$ANDROID_HOME/platforms/android-37.0/android.jar" ]; then
+            ALT_PKG=$("$SDKMANAGER" --list 2>/dev/null | awk '{print $1}' | grep -E '^platforms;android-37(\.[0-9]+)?$' | sort -V | head -n 1 || true)
+            if [ -n "$ALT_PKG" ]; then
+              yes | "$SDKMANAGER" "$ALT_PKG"
+              ALT_DIR="${ALT_PKG#platforms;}"
+              if [ -f "$ANDROID_HOME/platforms/$ALT_DIR/android.jar" ] && [ ! -e "$ANDROID_HOME/platforms/android-37.0" ]; then
+                ln -sfn "$ANDROID_HOME/platforms/$ALT_DIR" "$ANDROID_HOME/platforms/android-37.0"
+              fi
+            fi
+          fi
+          test -f "$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          test -f "$ANDROID_HOME/build-tools/36.0.0/lib/apksigner.jar"
+          test -f "$ANDROID_HOME/platforms/android-37.0/android.jar"
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            "$JAVA_HOME/bin/keytool" -genkeypair -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Build and embed companion module
+        run: |
+          set -euo pipefail
+          python3 -B companion/build_combined.py --embed
+          test -s app/src/main/assets/coogle-companion.zip
+
+      - name: Configure release signing
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SECRET_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 - << 'PY'
+          import base64, os, pathlib, subprocess
+
+          def esc_prop(val: str) -> str:
+              out = []
+              for i, ch in enumerate(val):
+                  code = ord(ch)
+                  if ch == "\\":
+                      out.append("\\\\")
+                  elif ch == "\t":
+                      out.append("\\t")
+                  elif ch == "\n":
+                      out.append("\\n")
+                  elif ch == "\r":
+                      out.append("\\r")
+                  elif ch == "\f":
+                      out.append("\\f")
+                  elif ch in ("=", ":", "#", "!") or (ch == " " and i == 0):
+                      out.append("\\" + ch)
+                  elif code < 0x20 or code > 0x7E:
+                      out.append(f"\\u{code:04x}")
+                  else:
+                      out.append(ch)
+              return "".join(out)
+
+          runner_temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          jks_path = runner_temp / "coogle-release.jks"
+          props_path = runner_temp / "coogle-signing.properties"
+
+          b64_raw = os.environ.get("SECRET_KEYSTORE_B64", "").strip()
+          store_pw = os.environ.get("SECRET_STORE_PASSWORD", "")
+          key_alias = os.environ.get("SECRET_KEY_ALIAS", "")
+          key_pw = os.environ.get("SECRET_KEY_PASSWORD", "")
+
+          if not (b64_raw and store_pw and key_alias and key_pw):
+              if os.environ.get("EVENT_NAME") == "pull_request":
+                  store_pw = "ci_pr_ephemeral_pass"
+                  key_alias = "ci_pr_key"
+                  key_pw = store_pw
+                  keytool = pathlib.Path(os.environ["JAVA_HOME"]) / "bin/keytool"
+                  subprocess.run([
+                      str(keytool), "-genkeypair",
+                      "-keystore", str(jks_path),
+                      "-storepass", store_pw,
+                      "-alias", key_alias,
+                      "-keypass", key_pw,
+                      "-keyalg", "RSA", "-keysize", "2048", "-validity", "365",
+                      "-dname", "CN=Coogle PR Check,O=Coogle,C=US",
+                  ], check=True)
+              else:
+                  raise SystemExit("Missing required SIGNING_* secrets for release build")
+          else:
+              jks_path.write_bytes(base64.b64decode(b64_raw))
+
+          os.chmod(jks_path, 0o600)
+          lines = [
+              f"signing.storeFile={esc_prop(str(jks_path.resolve()))}",
+              f"signing.storePassword={esc_prop(store_pw)}",
+              f"signing.keyAlias={esc_prop(key_alias)}",
+              f"signing.keyPassword={esc_prop(key_pw)}",
+          ]
+          props_path.write_bytes(("\n".join(lines) + "\n").encode("ascii"))
+          os.chmod(props_path, 0o600)
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
+              fh.write(f"COOGLE_SIGNING_PROPERTIES={props_path.resolve()}\n")
+          PY
+
+      # build.ps1 pins the upstream author's certificate, so call Gradle directly.
+      - name: Build release APK
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew :app:assembleRelease --no-daemon --console=plain
+
+      - name: Verify APK signature and embedded companion
+        run: |
+          set -euo pipefail
+          "$JAVA_HOME/bin/java" -jar "$ANDROID_HOME/build-tools/36.0.0/lib/apksigner.jar" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
+          python3 -B companion/build_combined.py --verify-apk app/build/outputs/apk/release/app-release.apk
+
+      - name: Stage release artifacts and SHA256SUMS
+        run: |
+          set -euo pipefail
+          VERSION_NAME=$(python3 -c "d=dict(l.strip().split('=',1) for l in open('version.properties',encoding='utf-8').read().splitlines() if '=' in l and not l.lstrip().startswith('#')); print(d['versionName'])")
+          mkdir -p dist
+          cp -f app/build/outputs/apk/release/app-release.apk "dist/Coogle-${VERSION_NAME}.apk"
+          cp -f "build/Coogle-Companion-${VERSION_NAME}.zip" "dist/Coogle-Companion-${VERSION_NAME}.zip"
+          (
+            cd dist
+            sha256sum "Coogle-${VERSION_NAME}.apk" "Coogle-Companion-${VERSION_NAME}.zip" > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - name: Upload workflow build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: coogle-release-bundle
+          path: |
+            dist/Coogle-*.apk
+            dist/Coogle-Companion-*.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Pre-release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Coogle ${{ github.ref_name }} (ColorOS 16 & 17)
+          prerelease: true
+          generate_release_notes: true
+          files: |
+            dist/Coogle-*.apk
+            dist/Coogle-Companion-*.zip
+            dist/SHA256SUMS.txt
+
+      - name: Clean up temporary signing files
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/coogle-release.jks" "${RUNNER_TEMP}/coogle-signing.properties"

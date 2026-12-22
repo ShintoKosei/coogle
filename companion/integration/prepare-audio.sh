@@ -1,6 +1,12 @@
 #!/system/bin/sh
 MODDIR=${0%/*}
 BB=/data/adb/ksu/bin/busybox
+for candidate in /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /data/adb/magisk/busybox; do
+    if [ -x "$candidate" ]; then
+        BB=$candidate
+        break
+    fi
+done
 SOURCE=/odm/etc/resourcemanager.xml
 OLD=/data/adb/modules/coogle_companion
 TARGET="$MODDIR/system/odm/etc/resourcemanager.xml"

@@ -26,6 +26,8 @@ final class CompanionInstaller {
         return run("d=" + DIR + "; [ -s \"$d/hotword-status.awk\" ] || exit 1; "
                 + "set -o pipefail; dumpsys -t 4 voiceinteraction 2>/dev/null | "
                 + "if [ -x /data/adb/ksu/bin/busybox ]; then /data/adb/ksu/bin/busybox awk -f \"$d/hotword-status.awk\"; "
+                + "elif [ -x /data/adb/ap/bin/busybox ]; then /data/adb/ap/bin/busybox awk -f \"$d/hotword-status.awk\"; "
+                + "elif [ -x /data/adb/magisk/busybox ]; then /data/adb/magisk/busybox awk -f \"$d/hotword-status.awk\"; "
                 + "else awk -f \"$d/hotword-status.awk\"; fi", 7).trim();
     }
 
@@ -116,8 +118,12 @@ final class CompanionInstaller {
             try (InputStream source = context.getAssets().open("coogle-companion.zip")) {
                 Files.copy(source, zip, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             }
-            return state(run("ksud=/data/adb/ksu/bin/ksud; [ -x \"$ksud\" ] || ksud=/data/adb/ksud; "
-                    + "\"$ksud\" module install '" + zip.toString().replace("'", "'\\''") + "' >/dev/null 2>&1 && "
+            String quotedZip = "'" + zip.toString().replace("'", "'\\''") + "'";
+            return state(run("z=" + quotedZip + "; "
+                    + "if [ -x /data/adb/ksu/bin/ksud ]; then /data/adb/ksu/bin/ksud module install \"$z\" >/dev/null 2>&1; "
+                    + "elif [ -x /data/adb/ksud ]; then /data/adb/ksud module install \"$z\" >/dev/null 2>&1; "
+                    + "elif [ -x /data/adb/ap/bin/apd ]; then /data/adb/ap/bin/apd module install \"$z\" >/dev/null 2>&1; "
+                    + "else magisk --install-module \"$z\" >/dev/null 2>&1; fi && "
                     + "rm -f " + DIR + "/applied-boot-id /data/adb/modules_update/coogle_companion/applied-boot-id && { "
                     + controlCommand(heyGoogle, androidAuto, androidAuto) + "; }", 120));
         } finally {
