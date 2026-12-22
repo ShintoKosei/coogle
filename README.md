@@ -1,6 +1,8 @@
 # Coogle
 
-让国行版ColorOS更加Google，仅适配ColorOS17。
+让国行版ColorOS更加Google，适配ColorOS 16与ColorOS 17。
+
+> 本仓库为 [zopulus/coogle](https://github.com/zopulus/coogle) 的 ColorOS 16 适配分支：圈定即搜在 ColorOS 16（Android 16）上自动切换到对应的系统接口与手势入口，ColorOS 17 行为与上游一致。
 
 ## 功能
 
@@ -18,7 +20,7 @@
 
 ## Coogle 附属模块
 
-整合 Google 系统应用固化、Android Auto 按需特权固化、Hotword 注册组件、DSP 唤醒支持和圈定即搜实时翻译配置（兼容 KernelSU 常规挂载、NoMount 与 `late-load` 模式）。
+整合 Google 系统应用固化、Android Auto 按需特权固化、Hotword 注册组件、DSP 唤醒支持和圈定即搜实时翻译配置（兼容 KernelSU 常规挂载、NoMount 与 `late-load` 模式，并支持 APatch 与 Magisk 安装）。
 
 可在应用主页或设置页独立管理附属模块安装与更新，开启 Hey Google 或 Android Auto 时自动同步附属模块组件配置。
 
