@@ -277,7 +277,7 @@ class MainActivity : ComponentActivity() {
             var supportState: CompanionState? = null
             val result = runCatching {
                 if (FeaturePolicy.requiresCompanion(key)) {
-                    supportState = CompanionState.valueOf(CompanionSettings.INSTANCE.save(settings, key, enabled))
+                    supportState = CompanionState.valueOf(CompanionSettings.INSTANCE.save(appContext, settings, key, enabled))
                 } else if (key == FeaturePolicy.WALLET) {
                     WalletSettings.save(enabled, settings.getBoolean(key, false), WalletPayment(appContext), WalletNativeGesture(appContext)) { value ->
                         settings.edit().putBoolean(key, value).commit()

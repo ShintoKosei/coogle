@@ -403,6 +403,7 @@ private fun CouiCoogleApp(
                                 bottomBarPadding = bottomBarPadding,
                                 onSetting = onSetting,
                                 onHeyGoogleInfo = { onInfo(DialogKind.HEY_GOOGLE_INFO) },
+                                onLiveCaptionInfo = { onInfo(DialogKind.LIVE_CAPTION_INFO) },
                                 onGrantMissingScopes = onGrantMissingScopes,
                                 onRestart = onRestart,
                             )
@@ -673,6 +674,7 @@ private fun CouiFeaturesTab(
     bottomBarPadding: PaddingValues,
     onSetting: (String, Boolean) -> Unit,
     onHeyGoogleInfo: () -> Unit,
+    onLiveCaptionInfo: () -> Unit,
     onGrantMissingScopes: (List<String>) -> Unit,
     onRestart: () -> Unit,
 ) {
@@ -704,7 +706,7 @@ private fun CouiFeaturesTab(
                 lensRows(state, onSetting)
             }
             couiGroup("group_other_features", R.string.group_other_features, horizontalPadding) {
-                otherFeatureRows(state, onSetting)
+                otherFeatureRows(state, onSetting, onLiveCaptionInfo)
             }
         }
     }
@@ -859,6 +861,7 @@ private fun MaterialCoogleApp(
                         state = state,
                         onSetting = onSetting,
                         onHeyGoogleInfo = { onInfo(DialogKind.HEY_GOOGLE_INFO) },
+                        onLiveCaptionInfo = { onInfo(DialogKind.LIVE_CAPTION_INFO) },
                         onGrantMissingScopes = onGrantMissingScopes,
                     )
                     MainTab.SETTINGS -> MaterialSettingsTab(
@@ -1024,6 +1027,7 @@ private fun MaterialFeaturesTab(
     state: CoogleState,
     onSetting: (String, Boolean) -> Unit,
     onHeyGoogleInfo: () -> Unit,
+    onLiveCaptionInfo: () -> Unit,
     onGrantMissingScopes: (List<String>) -> Unit,
 ) {
     val canGrant = state.canInteract
@@ -1053,7 +1057,7 @@ private fun MaterialFeaturesTab(
             lensRows(state, onSetting)
         }
         MaterialGroup(stringResource(R.string.group_other_features)) {
-            otherFeatureRows(state, onSetting)
+            otherFeatureRows(state, onSetting, onLiveCaptionInfo)
         }
         Spacer(Modifier.height(24.dp))
     }
@@ -1100,7 +1104,7 @@ private fun SettingsGroupBuilder.assistantSearchRows(
     item(FeaturePolicy.NAVIGATION) { index, count ->
         val icon = if (LocalUiStyle.current == UiStyle.COUI) ImageVector.vectorResource(R.drawable.ic_navigation_coui) else ControlIcons.TouchApp
         FeatureToggle(index, count, FeaturePolicy.NAVIGATION, icon,
-            stringResource(R.string.pref_navigation_title), stringResource(state.navigationSummaryRes),
+            stringResource(R.string.pref_navigation_title), stringResource(R.string.pref_navigation_summary),
             state, onSetting)
     }
     item(FeaturePolicy.SEARCH_BAR) { index, count ->
@@ -1136,6 +1140,7 @@ private fun SettingsGroupBuilder.lensRows(
 private fun SettingsGroupBuilder.otherFeatureRows(
     state: CoogleState,
     onSetting: (String, Boolean) -> Unit,
+    onLiveCaptionInfo: () -> Unit,
 ) {
     item(FeaturePolicy.WALLET) { index, count ->
         val icon = if (LocalUiStyle.current == UiStyle.COUI) ImageVector.vectorResource(R.drawable.ic_wallet_coui) else ControlIcons.AccountBalanceWallet
@@ -1148,6 +1153,12 @@ private fun SettingsGroupBuilder.otherFeatureRows(
         FeatureToggle(index, count, FeaturePolicy.ANDROID_AUTO, icon,
             stringResource(R.string.pref_android_auto_title), stringResource(state.autoSummaryRes),
             state, onSetting)
+    }
+    item(FeaturePolicy.LIVE_CAPTION) { index, count ->
+        val icon = if (LocalUiStyle.current == UiStyle.COUI) ImageVector.vectorResource(R.drawable.ic_caption_coui) else ControlIcons.ClosedCaption
+        FeatureToggle(index, count, FeaturePolicy.LIVE_CAPTION, icon,
+            stringResource(R.string.pref_live_caption_title), stringResource(state.captionSummaryRes),
+            state, onSetting, onLiveCaptionInfo)
     }
     item(FeaturePolicy.QUICK_ENTRIES) { index, count ->
         val icon = if (LocalUiStyle.current == UiStyle.COUI) COUIIcons.GridView else ControlIcons.DashboardCustomize
