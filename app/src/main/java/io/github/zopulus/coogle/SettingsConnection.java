@@ -18,7 +18,20 @@ final class SettingsConnection {
     private static boolean scopeInFlight;
     private static PendingScopeResult pendingResult;
     private static final Handler main = new Handler(Looper.getMainLooper());
-    private static final ScopeRequests scopes = new ScopeRequests(main);
+    private static final ScopeRequests scopes = new ScopeRequests(main, SettingsConnection::lateGrant);
+
+    private static void lateGrant(XposedService source) {
+        main.post(() -> {
+            synchronized (SettingsConnection.class) {
+                MainActivity target = activity.get();
+                if (source == service && target != null && !target.isDestroyed()) target.refreshScopes();
+            }
+        });
+    }
+
+    static boolean confirmLateGrants(java.util.Set<String> granted) {
+        return scopes.confirmLateGrants(granted);
+    }
 
     static synchronized void connect(MainActivity value) {
         if (!registered) {
@@ -35,7 +48,7 @@ final class SettingsConnection {
         if (pendingResult != null && pendingResult.source() == service) {
             PendingScopeResult result = pendingResult;
             pendingResult = null;
-            value.onScopeResult(result.feature(), result.result().error(), result.result().granted());
+            value.onScopeResult(result.feature(), result.result().error(), result.result().granted(), result.result().rebootRequired());
         }
     }
 
@@ -93,7 +106,7 @@ final class SettingsConnection {
                     return;
                 }
                 target.onScopePending(false);
-                target.onScopeResult(feature, result.error(), result.granted());
+                target.onScopeResult(feature, result.error(), result.granted(), result.rebootRequired());
             }
         });
     }

@@ -16,10 +16,15 @@ enum class CompanionState(@StringRes val summaryRes: Int) {
     READY(R.string.companion_ready),
     MISMATCH(R.string.companion_mismatch),
     UNVERIFIED(R.string.companion_unverified),
+    AUDIO_WARNING(R.string.companion_audio_warning),
     PENDING(R.string.companion_pending)
 }
 
-enum class DialogKind { NONE, COMPANION, COMPANION_INFO, HEY_GOOGLE_INFO, LIVE_CAPTION_INFO, INSTALLED, RESTART, HIDE_ICON, ERROR, ROOT_REQUIRED }
+enum class DialogKind {
+    NONE, COMPANION, COMPANION_INFO, HEY_GOOGLE_INFO, LIVE_CAPTION_INFO,
+    PRIVACY_LOCATION_INFO, PRIVACY_NETWORK_INFO, PRIVACY_PHONE_INFO,
+    INSTALLED, RESTART, HIDE_ICON, ERROR, ROOT_REQUIRED
+}
 
 data class CoogleState(
     val connected: Boolean? = null,
@@ -31,6 +36,7 @@ data class CoogleState(
     val busy: Boolean = false,
     val restarting: Boolean = false,
     val scopePending: Boolean = false,
+    val scopeReadFailed: Boolean = false,
     val assistant: String? = null,
     val companion: CompanionState = CompanionState.UNKNOWN,
     val companionChecking: Boolean = false,
@@ -46,6 +52,7 @@ data class CoogleState(
 ) {
     val controlsEnabled: Boolean get() = connected == true && !busy && !restarting
     val canInteract: Boolean get() = controlsEnabled && !scopePending
+    val canRestartScopes: Boolean get() = canInteract && pendingChanges.isEmpty()
     fun canChangeFeature(key: String, enabled: Boolean): Boolean =
         controlsEnabled &&
             (!FeaturePolicy.requiresCompanion(key) || !enabled || CompanionSettings.installed(companion.name))
@@ -64,31 +71,41 @@ data class CoogleState(
             FeatureScopes.missing(key, grantedScopes)
         else emptyList()
 
-    val allMissingEnabledScopes: List<String> get() = buildList {
-        for (key in featureKeys) {
+    private fun missingScopes(keys: List<String>): List<String> = buildList {
+        for (key in keys) {
             for (pkg in missingScopesFor(key)) if (pkg !in this) add(pkg)
         }
     }
 
+    val allMissingEnabledScopes: List<String> get() = missingScopes(featureKeys)
+    val privacyMissingScopes: List<String> get() = missingScopes(privacyKeys)
+
     val enabledFeatureCount: Int get() =
-        featuresPageKeys.count { features[it] == true }
+        featuresPageKeys.count { (pendingChanges[it] ?: features[it]) == true }
 
     val totalFeatureCount: Int get() =
         featuresPageKeys.size
 
     @get:StringRes val companionDialogTitleRes: Int get() = when (companion) {
         CompanionState.UPDATE_REQUIRED, CompanionState.UPDATE_AVAILABLE -> R.string.dialog_update_companion_title
-        CompanionState.READY, CompanionState.PENDING, CompanionState.MISMATCH, CompanionState.UNVERIFIED, CompanionState.DISABLED -> R.string.dialog_reinstall_companion_title
+        CompanionState.READY, CompanionState.PENDING, CompanionState.MISMATCH, CompanionState.UNVERIFIED,
+        CompanionState.AUDIO_WARNING, CompanionState.DISABLED -> R.string.dialog_reinstall_companion_title
         CompanionState.UNKNOWN, CompanionState.MISSING -> R.string.dialog_install_companion_title
     }
 
     @get:StringRes val companionConfirmRes: Int get() = when (companion) {
         CompanionState.UPDATE_REQUIRED, CompanionState.UPDATE_AVAILABLE -> R.string.dialog_confirm_update_companion
-        CompanionState.READY, CompanionState.PENDING, CompanionState.MISMATCH, CompanionState.UNVERIFIED, CompanionState.DISABLED -> R.string.dialog_confirm_reinstall_companion
+        CompanionState.READY, CompanionState.PENDING, CompanionState.MISMATCH, CompanionState.UNVERIFIED,
+        CompanionState.AUDIO_WARNING, CompanionState.DISABLED -> R.string.dialog_confirm_reinstall_companion
         CompanionState.UNKNOWN, CompanionState.MISSING -> R.string.dialog_confirm_install_companion
     }
 
     companion object {
+        val privacyKeys = listOf(
+            FeaturePolicy.PRIVACY_LOCATION,
+            FeaturePolicy.PRIVACY_NETWORK,
+            FeaturePolicy.PRIVACY_PHONE_NUMBER,
+        )
         private val featuresPageKeys = listOf(
             FeaturePolicy.HEY_GOOGLE,
             FeaturePolicy.NAVIGATION,
@@ -101,6 +118,6 @@ data class CoogleState(
             FeaturePolicy.LIVE_CAPTION,
             FeaturePolicy.QUICK_ENTRIES,
         )
-        val featureKeys = featuresPageKeys + listOf(FeaturePolicy.GMS, FeaturePolicy.GOOGLE_ENTRY)
+        val featureKeys = featuresPageKeys + privacyKeys + listOf(FeaturePolicy.GMS, FeaturePolicy.GOOGLE_ENTRY)
     }
 }

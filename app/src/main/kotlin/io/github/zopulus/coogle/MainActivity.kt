@@ -60,7 +60,6 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    private var restartAffectedOnly = false
     private var preferences: SharedPreferences? = null
     private var lastCompanionCheck: Long? = null
     private val main = mainHandler
@@ -125,7 +124,7 @@ class MainActivity : ComponentActivity() {
                 ::showDialog,
                 { checkForUpdate(manual = true) }, ::changeAutoCheckUpdate, ::dismissUpdateDialog, ::openUrl,
                 ::confirmDialog, ::dismissDialog,
-                { restartAffectedOnly = true; state = state.copy(dialog = DialogKind.RESTART) },
+                { showDialog(DialogKind.RESTART) },
                 ::changeUiStyle)
         }
     }
@@ -147,21 +146,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun refreshScopes() {
+    fun refreshScopes() {
         val source = SettingsConnection.currentService() ?: return
         val request = ++scopeRead
         settingsWorker.execute {
             val granted = SettingsConnection.grantedScopes(source)
             main.post {
                 if (!isDestroyed && request == scopeRead && source === SettingsConnection.currentService() &&
-                    state.connected == true) state = state.copy(grantedScopes = granted)
+                    state.connected == true) {
+                    state = state.copy(grantedScopes = granted, scopeReadFailed = granted == null)
+                    if (granted != null && SettingsConnection.confirmLateGrants(granted))
+                        showShortToast(getString(R.string.toast_system_reboot_needed))
+                }
             }
         }
     }
 
     private fun effectiveState(): CoogleState = state.copy(
         pendingChanges = pendingChanges,
-        restartTargets = if (state.dialog == DialogKind.RESTART) restartTargets() else emptyList(),
+        restartTargets = if (state.dialog == DialogKind.RESTART) pendingReloads.toList() else emptyList(),
         busy = busyState,
         restarting = restartingState,
         companionChecking = companionCheckingState,
@@ -192,7 +195,7 @@ class MainActivity : ComponentActivity() {
         if (service != null || frameworkResolved) {
             frameworkResolved = true
             main.removeCallbacks(connectionTimeout)
-            state = state.copy(grantedScopes = null, readFailed = service != null && preferences == null)
+            state = state.copy(grantedScopes = null, scopeReadFailed = false, readFailed = service != null && preferences == null)
             if (preferences == null) state = state.copy(connected = false)
             else syncPreferences(refreshScopes = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
         }
@@ -241,24 +244,30 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun grantMissingScopes(packages: List<String>) {
-        if (!effectiveState().canInteract || packages.isEmpty()) return
-        SettingsConnection.requestScopes(null, packages, settingsWorker)
+        if (!effectiveState().canInteract) return
+        if (state.scopeReadFailed) refreshScopes()
+        else if (packages.isNotEmpty()) SettingsConnection.requestScopes(null, packages, settingsWorker)
     }
 
     fun onScopePending(pending: Boolean) {
         if (!isDestroyed) state = state.copy(scopePending = pending)
     }
 
-    fun onScopeResult(key: String?, errorRes: Int?, granted: Set<String>?) {
+    fun onScopeResult(key: String?, errorRes: Int?, granted: Set<String>?, rebootRequired: Boolean) {
         if (isDestroyed) return
         if (granted != null) {
             scopeRead++
-            state = state.copy(grantedScopes = granted)
+            state = state.copy(grantedScopes = granted, scopeReadFailed = false)
         } else refreshScopes()
         when {
-            errorRes != null -> error(getString(errorRes))
-            key == null -> Toast.makeText(this, R.string.toast_scopes_granted, Toast.LENGTH_SHORT).show()
-            effectiveState().canChangeFeature(key, true) -> saveSetting(key, true)
+            errorRes != null -> {
+                val message = getString(errorRes)
+                error(if (rebootRequired) message + "\n" + getString(R.string.scope_partial_reboot) else message)
+            }
+            key == null -> showShortToast(getString(
+                if (rebootRequired) R.string.toast_system_reboot_needed else R.string.toast_scopes_granted
+            ))
+            effectiveState().canChangeFeature(key, true) -> saveSetting(key, true, rebootRequired)
         }
         while (!state.scopePending && queuedEnables.isNotEmpty()) {
             val next = queuedEnables.first()
@@ -267,7 +276,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun saveSetting(key: String, enabled: Boolean) {
+    private fun saveSetting(key: String, enabled: Boolean, rebootRequired: Boolean = false) {
         val settings = preferences ?: return
         if (key in pendingChanges) return
         val appContext = applicationContext
@@ -294,7 +303,7 @@ class MainActivity : ComponentActivity() {
                         if (supportState != null) confirmCompanion(supportState)
                         if (supportState == CompanionState.PENDING) {
                             showShortToast(getString(R.string.toast_companion_reboot_needed))
-                        } else if (FeaturePolicy.requiresReboot(key)) {
+                        } else if (FeaturePolicy.requiresReboot(key) || rebootRequired) {
                             showShortToast(getString(R.string.toast_system_reboot_needed))
                         } else {
                             val targets = FeatureScopes.reloadTargets(key)
@@ -391,12 +400,10 @@ class MainActivity : ComponentActivity() {
         uiCache.edit { putString("companion", value.name) }
     }
 
-    private fun restartTargets() = if (restartAffectedOnly) pendingReloads.toList() else emptyList()
-
     private fun restartScopes() {
-        if (restartingState || busyState || state.scopePending || pendingChanges.isNotEmpty()) return
+        if (!effectiveState().canRestartScopes) return
         val userId = android.os.Process.myUid() / 100000
-        val targets = restartTargets()
+        val targets = pendingReloads.toList()
         restartingState = true
         worker.execute {
             val result = runCatching {
@@ -458,7 +465,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showDialog(kind: DialogKind) {
-        restartAffectedOnly = false
         state = state.copy(dialog = kind)
     }
     private fun dismissDialog() {

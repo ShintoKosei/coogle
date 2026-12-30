@@ -146,6 +146,7 @@ import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 import io.github.zopulus.coogle.BuildConfig
 import io.github.zopulus.coogle.FeaturePolicy
+import io.github.zopulus.coogle.FeatureScopes
 import io.github.zopulus.coogle.R
 import kotlinx.coroutines.launch
 
@@ -220,10 +221,7 @@ fun CoogleScreen(
     var subPage by rememberSaveable { mutableStateOf(SubPage.NONE) }
     var subPageDialogOpen by remember { mutableStateOf(false) }
     val popSubPage = {
-        subPage = when (subPage) {
-            SubPage.OPEN_SOURCE -> SubPage.ABOUT
-            else -> SubPage.NONE
-        }
+        subPage = subPage.parent ?: SubPage.NONE
     }
     CoogleTheme(style) {
         val overlayBackdrop = if (style == UiStyle.COUI) rememberPageBackdrop() else null
@@ -262,6 +260,7 @@ fun CoogleScreen(
                                 onIconVisibility = onIconVisibility,
                                 onCompanion = onCompanion,
                                 onInfo = onInfo,
+                                onPrivacy = { subPage = SubPage.PRIVACY },
                                 onAbout = { subPage = SubPage.ABOUT },
                                 onRestart = onRestart,
                                 onUiStyle = onUiStyle,
@@ -278,11 +277,19 @@ fun CoogleScreen(
                                 onIconVisibility = onIconVisibility,
                                 onCompanion = onCompanion,
                                 onInfo = onInfo,
+                                onPrivacy = { subPage = SubPage.PRIVACY },
                                 onAbout = { subPage = SubPage.ABOUT },
                                 onRestart = onRestart,
                                 onUiStyle = onUiStyle,
                             )
                         }
+                        SubPage.PRIVACY -> PrivacyPage(
+                            state = state,
+                            onBack = popSubPage,
+                            onSetting = onSetting,
+                            onGrantMissingScopes = onGrantMissingScopes,
+                            onInfo = onInfo,
+                        )
                         SubPage.ABOUT -> AboutPage(
                             checkingUpdate = state.checkingUpdate,
                             autoCheckUpdate = state.autoCheckUpdate,
@@ -345,6 +352,7 @@ private fun CouiCoogleApp(
     onIconVisibility: (Boolean) -> Unit,
     onCompanion: () -> Unit,
     onInfo: (DialogKind) -> Unit,
+    onPrivacy: () -> Unit,
     onAbout: () -> Unit,
     onRestart: () -> Unit,
     onUiStyle: (UiStyle) -> Unit,
@@ -416,9 +424,10 @@ private fun CouiCoogleApp(
                                 state = state,
                                 bottomBarPadding = bottomBarPadding,
                                 onSetting = onSetting,
+                                onPrivacy = onPrivacy,
                                 onCompanion = onCompanion,
                                 onCompanionInfo = { onInfo(DialogKind.COMPANION_INFO) },
-                                onRestart = { onInfo(DialogKind.RESTART) },
+                                onRestart = onRestart,
                                 onUiStyle = onUiStyle,
                                 onIconVisibility = onIconVisibility,
                                 onAbout = onAbout,
@@ -577,7 +586,7 @@ private fun CouiHomeTab(
         title = "Coogle",
         subtitle = stringResource(R.string.app_subtitle),
         showRestart = true,
-        restartEnabled = state.controlsEnabled,
+        restartEnabled = state.canRestartScopes,
         onRestart = onRestart,
     ) { pagePadding, scrollBehavior, horizontalPadding ->
         val canInteract = state.canInteract
@@ -619,11 +628,11 @@ private fun CouiHomeTab(
                     )
                 }
             }
-            if (state.connected == true && missingAll.isNotEmpty()) {
+            if (state.connected == true && (state.scopeReadFailed || missingAll.isNotEmpty())) {
                 item(key = "missing_scopes") {
                     TopTips(
-                        text = stringResource(R.string.summary_missing_scopes, formatScopeList(missingAll)),
-                        actionText = stringResource(R.string.action_grant_scopes),
+                        text = scopeWarning(state, missingAll),
+                        actionText = scopeActionLabel(state),
                         onAction = { if (canInteract) onGrantMissingScopes(missingAll) },
                         modifier = Modifier.couiCardSpacing(horizontalPadding),
                     )
@@ -696,18 +705,18 @@ private fun CouiFeaturesTab(
     CouiPageScaffold(
         title = stringResource(R.string.tab_features),
         showRestart = true,
-        restartEnabled = state.controlsEnabled,
+        restartEnabled = state.canRestartScopes,
         onRestart = onRestart,
     ) { pagePadding, scrollBehavior, horizontalPadding ->
         val canGrant = state.canInteract
         val missingAll = state.allMissingEnabledScopes
 
         CouiPageList(listState, pagePadding.withBottomBar(bottomBarPadding), scrollBehavior) {
-            if (state.connected == true && missingAll.isNotEmpty()) {
+            if (state.connected == true && (state.scopeReadFailed || missingAll.isNotEmpty())) {
                 item(key = "features_missing_scopes") {
                     TopTips(
-                        text = stringResource(R.string.summary_missing_scopes, formatScopeList(missingAll)),
-                        actionText = stringResource(R.string.action_grant_scopes),
+                        text = scopeWarning(state, missingAll),
+                        actionText = scopeActionLabel(state),
                         onAction = { if (canGrant) onGrantMissingScopes(missingAll) },
                         modifier = Modifier.couiCardSpacing(horizontalPadding),
                     )
@@ -731,6 +740,7 @@ private fun CouiSettingsTab(
     state: CoogleState,
     bottomBarPadding: PaddingValues,
     onSetting: (String, Boolean) -> Unit,
+    onPrivacy: () -> Unit,
     onCompanion: () -> Unit,
     onCompanionInfo: () -> Unit,
     onRestart: () -> Unit,
@@ -741,10 +751,13 @@ private fun CouiSettingsTab(
     val listState = rememberLazyListState()
     CouiPageScaffold(
         title = stringResource(R.string.tab_settings),
+        showRestart = true,
+        restartEnabled = state.canRestartScopes,
+        onRestart = onRestart,
     ) { pagePadding, scrollBehavior, horizontalPadding ->
         CouiPageList(listState, pagePadding.withBottomBar(bottomBarPadding), scrollBehavior) {
             couiGroup("group_other_settings", R.string.group_other_settings, horizontalPadding) {
-                otherSettingsRows(state, onSetting, onCompanion, onCompanionInfo, onRestart)
+                otherSettingsRows(state, onSetting, onPrivacy, onCompanion, onCompanionInfo)
             }
             couiGroup("group_appearance", R.string.group_appearance, horizontalPadding) {
                 appearanceRows(state, onUiStyle, onIconVisibility, onAbout)
@@ -753,7 +766,7 @@ private fun CouiSettingsTab(
     }
 }
 
-private fun LazyListScope.couiGroup(
+internal fun LazyListScope.couiGroup(
     key: String,
     titleRes: Int?,
     horizontalPadding: Dp,
@@ -793,6 +806,7 @@ private fun MaterialCoogleApp(
     onIconVisibility: (Boolean) -> Unit,
     onCompanion: () -> Unit,
     onInfo: (DialogKind) -> Unit,
+    onPrivacy: () -> Unit,
     onAbout: () -> Unit,
     onRestart: () -> Unit,
     onUiStyle: (UiStyle) -> Unit,
@@ -853,10 +867,8 @@ private fun MaterialCoogleApp(
                     containerColor = background,
                     scrollBehavior = bar,
                     actions = {
-                        if (tab == MainTab.HOME || tab == MainTab.FEATURES) {
-                            IconButton(onClick = onRestart, enabled = state.controlsEnabled) {
-                                MaterialControlIcon(ControlIcons.Restart, restartLabel, state.controlsEnabled)
-                            }
+                        IconButton(onClick = onRestart, enabled = state.canRestartScopes) {
+                            MaterialControlIcon(ControlIcons.Restart, restartLabel, state.canRestartScopes)
                         }
                     },
                 )
@@ -884,9 +896,9 @@ private fun MaterialCoogleApp(
                         modifier = bodyModifier,
                         state = state,
                         onSetting = onSetting,
+                        onPrivacy = onPrivacy,
                         onCompanion = onCompanion,
                         onCompanionInfo = { onInfo(DialogKind.COMPANION_INFO) },
-                        onRestart = { onInfo(DialogKind.RESTART) },
                         onUiStyle = onUiStyle,
                         onIconVisibility = onIconVisibility,
                         onAbout = onAbout,
@@ -961,13 +973,13 @@ private fun MaterialHomeTab(
             )
         }
 
-        if (state.connected == true && missingAll.isNotEmpty()) {
+        if (state.connected == true && (state.scopeReadFailed || missingAll.isNotEmpty())) {
             MaterialSettingRow(
                 index = 0,
                 count = 1,
                 icon = ControlIcons.OutlinedExtension,
-                title = stringResource(R.string.summary_missing_scopes, formatScopeList(missingAll)),
-                summary = stringResource(R.string.action_grant_scopes),
+                title = scopeWarning(state, missingAll),
+                summary = scopeActionLabel(state),
                 onClick = { onGrantMissingScopes(missingAll) },
                 enabled = canInteract,
             )
@@ -1063,14 +1075,14 @@ private fun MaterialFeaturesTab(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp),
     ) {
-        if (state.connected == true && missingAll.isNotEmpty()) {
+        if (state.connected == true && (state.scopeReadFailed || missingAll.isNotEmpty())) {
             Spacer(Modifier.height(8.dp))
             MaterialSettingRow(
                 index = 0,
                 count = 1,
                 icon = ControlIcons.OutlinedExtension,
-                title = stringResource(R.string.summary_missing_scopes, formatScopeList(missingAll)),
-                summary = stringResource(R.string.action_grant_scopes),
+                title = scopeWarning(state, missingAll),
+                summary = scopeActionLabel(state),
                 onClick = { onGrantMissingScopes(missingAll) },
                 enabled = canGrant,
             )
@@ -1093,9 +1105,9 @@ private fun MaterialSettingsTab(
     modifier: Modifier,
     state: CoogleState,
     onSetting: (String, Boolean) -> Unit,
+    onPrivacy: () -> Unit,
     onCompanion: () -> Unit,
     onCompanionInfo: () -> Unit,
-    onRestart: () -> Unit,
     onUiStyle: (UiStyle) -> Unit,
     onIconVisibility: (Boolean) -> Unit,
     onAbout: () -> Unit,
@@ -1106,7 +1118,7 @@ private fun MaterialSettingsTab(
             .padding(horizontal = 16.dp),
     ) {
         MaterialGroup(stringResource(R.string.group_other_settings)) {
-            otherSettingsRows(state, onSetting, onCompanion, onCompanionInfo, onRestart)
+            otherSettingsRows(state, onSetting, onPrivacy, onCompanion, onCompanionInfo)
         }
         MaterialGroup(stringResource(R.string.group_appearance)) {
             appearanceRows(state, onUiStyle, onIconVisibility, onAbout)
@@ -1196,9 +1208,9 @@ private fun SettingsGroupBuilder.otherFeatureRows(
 private fun SettingsGroupBuilder.otherSettingsRows(
     state: CoogleState,
     onSetting: (String, Boolean) -> Unit,
+    onPrivacy: () -> Unit,
     onCompanion: () -> Unit,
     onCompanionInfo: () -> Unit,
-    onRestart: () -> Unit,
 ) {
     val available = state.controlsEnabled
     item(FeaturePolicy.GMS) { index, count ->
@@ -1213,6 +1225,16 @@ private fun SettingsGroupBuilder.otherSettingsRows(
             stringResource(R.string.pref_google_entry_title), stringResource(R.string.pref_google_entry_summary),
             state, onSetting)
     }
+    item("google_privacy") { index, count ->
+        val icon = if (LocalUiStyle.current == UiStyle.COUI) ImageVector.vectorResource(R.drawable.ic_privacy_coui) else ControlIcons.Shield
+        val missing = state.privacyMissingScopes
+        val summary = if (state.scopeReadFailed || missing.isNotEmpty()) scopeWarning(state, missing)
+        else stringResource(R.string.pref_privacy_summary)
+        SettingRow(index, count, icon,
+            stringResource(R.string.pref_privacy_title),
+            summary,
+            onClick = onPrivacy)
+    }
     item("companion_manage") { index, count ->
         val icon = if (LocalUiStyle.current == UiStyle.COUI) COUIIcons.Layers else ControlIcons.OutlinedExtension
         SettingRow(index, count, icon,
@@ -1221,14 +1243,6 @@ private fun SettingsGroupBuilder.otherSettingsRows(
             enabled = available,
             onClick = onCompanion,
             onInfo = onCompanionInfo)
-    }
-    item("restart_scopes") { index, count ->
-        val icon = if (LocalUiStyle.current == UiStyle.COUI) COUIIcons.Refresh else ControlIcons.Restart
-        SettingRow(index, count, icon,
-            stringResource(R.string.action_restart_scopes),
-            stringResource(R.string.pref_restart_scopes_summary),
-            enabled = available,
-            onClick = onRestart)
     }
 }
 
@@ -1284,15 +1298,25 @@ internal fun companionSummaryText(state: CoogleState): String = when {
 }
 
 @Composable
-private fun FeatureToggle(index: Int, count: Int, key: String, icon: ImageVector, title: String, summary: String,
+internal fun FeatureToggle(index: Int, count: Int, key: String, icon: ImageVector, title: String, summary: String,
     state: CoogleState, onSetting: (String, Boolean) -> Unit, onInfo: (() -> Unit)? = null) {
     val pending = state.pendingChanges[key]
     val checked = pending ?: state.features[key]
-    val missing = state.missingScopesFor(key)
-    val text = if (missing.isEmpty()) summary else stringResource(R.string.summary_missing_scopes, formatScopeList(missing))
+    val missing = if (pending == false) emptyList() else state.missingScopesFor(key)
+    val text = if (missing.isNotEmpty() || (state.scopeReadFailed && checked == true))
+        scopeWarning(state, missing) else summary
     ToggleRow(index, count, icon, title, text, checked, state.canChangeFeature(key, checked != true),
         { onSetting(key, it) }, pending != null, onInfo)
 }
+
+@Composable
+internal fun scopeWarning(state: CoogleState, packages: List<String>): String =
+    if (state.scopeReadFailed) stringResource(R.string.err_scope_verify_failed)
+    else stringResource(R.string.summary_missing_scopes, formatScopeList(packages))
+
+@Composable
+internal fun scopeActionLabel(state: CoogleState): String =
+    stringResource(if (state.scopeReadFailed) R.string.action_retry_scopes else R.string.action_grant_scopes)
 
 @Composable
 internal fun formatScopeList(packages: List<String>): String {
@@ -1310,6 +1334,7 @@ internal fun formatScopeList(packages: List<String>): String {
             "com.oplus.wirelesssettings" -> stringResource(R.string.scope_name_wirelesssettings)
             "com.oplus.wallpapers" -> stringResource(R.string.scope_name_wallpapers)
             "com.google.android.apps.walletnfcrel" -> stringResource(R.string.pref_wallet_title)
+            FeatureScopes.PHONE -> stringResource(R.string.scope_name_phone)
             else -> pkg
         }
     }.joinToString(separator)
@@ -1489,7 +1514,7 @@ private fun CouiInfoArrowPreference(
 }
 
 @Composable
-private fun SettingRow(
+internal fun SettingRow(
     index: Int,
     count: Int,
     icon: ImageVector,
